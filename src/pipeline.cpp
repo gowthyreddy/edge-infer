@@ -1,6 +1,9 @@
 #include "edge_infer/pipeline.h"
 
+#include <atomic>
 #include <exception>
+#include <latch>
+#include <mutex>
 #include <opencv2/core/utility.hpp>
 #include <opencv2/videoio.hpp>
 #include <stdexcept>
@@ -18,18 +21,53 @@ struct PreparedFrame {
     Clock::time_point captured;
     cv::Mat image;              // original frame, needed to crop faces for the emotion model
     std::vector<float> tensor;  // detector input
+    double preprocess_ms = 0.0;
 };
 
 double ms_between(Clock::time_point start, Clock::time_point end) {
     return std::chrono::duration<double, std::milli>(end - start).count();
 }
 
+// Classifies every face, sharing the work between the calling thread and up to
+// pool_threads pool workers. ONNX Runtime allows concurrent Run() calls on one session.
+void classify_faces(EmotionClassifier& classifier, const cv::Mat& image, std::vector<Face>& faces,
+                    ThreadPool& pool, int pool_threads) {
+    std::atomic<size_t> next{0};
+    std::mutex error_mutex;
+    std::exception_ptr error;
+    auto work = [&] {
+        for (size_t i; (i = next++) < faces.size();) {
+            try {
+                classifier.classify(image, faces[i]);
+            } catch (...) {
+                std::lock_guard lock(error_mutex);
+                if (!error) error = std::current_exception();
+            }
+        }
+    };
+    // no point waking a helper for a face that isn't there
+    const auto helpers = static_cast<std::ptrdiff_t>(
+        std::min(static_cast<size_t>(pool_threads), faces.empty() ? 0 : faces.size() - 1));
+    std::latch done(helpers);
+    for (std::ptrdiff_t h = 0; h < helpers; h++) {
+        if (!pool.submit([&] {
+                work();
+                done.count_down();
+            })) {
+            done.count_down();  // pool shut down; the caller's work() still covers every face
+        }
+    }
+    work();
+    done.wait();  // helpers reference this stack frame, so wait even if we already have an error
+    if (error) std::rethrow_exception(error);
+}
+
 }  // namespace
 
 Pipeline::Pipeline(const PipelineConfig& config)
     : config_(config),
-      detector_(config.models_dir + "/version-RFB-320.onnx"),
-      classifier_(config.models_dir + "/emotion-ferplus-8.onnx") {
+      detector_(config.models_dir + "/version-RFB-320.onnx", config.intra_op_threads),
+      classifier_(config.models_dir + "/emotion-ferplus-8.onnx", config.intra_op_threads) {
     // We manage threads ourselves; stop OpenCV from starting its own pool inside resize etc.
     // (it would compete with our threads for the same cores).
     cv::setNumThreads(1);
@@ -52,6 +90,9 @@ PipelineStats Pipeline::run(const std::function<void(const FrameResult&)>& on_re
     ThreadPool preprocess_pool(config_.preprocess_threads, config_.queue_capacity, config_.policy);
     BoundedQueue<PreparedFrame> prepared(config_.queue_capacity, config_.policy);
     BoundedQueue<FrameResult> results(config_.queue_capacity, OverflowPolicy::Block);
+    // helpers for the inference thread's per-face emotion work; Block, so no face is ever dropped
+    const int emotion_helpers = std::max(config_.emotion_threads - 1, 0);
+    ThreadPool emotion_pool(emotion_helpers, std::max(emotion_helpers, 1), OverflowPolicy::Block);
     int stale_skipped = 0;            // written only by the inference thread
     std::exception_ptr worker_error;  // written only by the inference thread
 
@@ -74,7 +115,9 @@ PipelineStats Pipeline::run(const std::function<void(const FrameResult&)>& on_re
                 p.id = id;
                 p.captured = captured;
                 p.image = image;
+                Clock::time_point t0 = Clock::now();
                 p.tensor = preprocess_ultraface(image);
+                p.preprocess_ms = ms_between(t0, Clock::now());
                 prepared.push(std::move(p));  // false if inference has shut down; that's fine
             });
             id++;
@@ -103,8 +146,13 @@ PipelineStats Pipeline::run(const std::function<void(const FrameResult&)>& on_re
                 FrameResult r;
                 r.frame_id = p->id;
                 r.captured = p->captured;
+                r.preprocess_ms = p->preprocess_ms;
+                Clock::time_point t0 = Clock::now();
                 r.faces = detector_.detect_preprocessed(p->tensor, p->image.cols, p->image.rows);
-                for (Face& f : r.faces) classifier_.classify(p->image, f);
+                Clock::time_point t1 = Clock::now();
+                classify_faces(classifier_, p->image, r.faces, emotion_pool, emotion_helpers);
+                r.detect_ms = ms_between(t0, t1);
+                r.emotion_ms = ms_between(t1, Clock::now());
                 results.push(std::move(r));
             }
         } catch (...) {
@@ -120,9 +168,10 @@ PipelineStats Pipeline::run(const std::function<void(const FrameResult&)>& on_re
     try {
         while (std::optional<FrameResult> r = results.pop()) {
             r->latency_ms = ms_between(r->captured, Clock::now());
-            stats.latencies_ms.push_back(r->latency_ms);
             stats.frames_processed++;
             if (on_result) on_result(*r);
+            r->faces.clear();  // keep only the timings; a long run would otherwise hold every box
+            stats.results.push_back(std::move(*r));
         }
     } catch (...) {
         // on_result threw: stop everything, but still join the threads before rethrowing

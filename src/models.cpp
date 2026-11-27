@@ -19,9 +19,9 @@ static Ort::Env& ort_env() {
     return env;
 }
 
-static Ort::SessionOptions session_options() {
+static Ort::SessionOptions session_options(int intra_op_threads) {
     Ort::SessionOptions opts;
-    opts.SetIntraOpNumThreads(1);  // single-threaded for now; tuned from benchmarks later
+    opts.SetIntraOpNumThreads(intra_op_threads);  // threads ORT uses inside one Run() call
     opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
     return opts;
 }
@@ -108,9 +108,9 @@ std::vector<float> preprocess_ferplus(const cv::Mat& gray) {
 
 // ---------------- FaceDetector ----------------
 
-FaceDetector::FaceDetector(const std::string& model_path, float score_threshold,
-                           float nms_threshold)
-    : session_(ort_env(), model_path.c_str(), session_options()),
+FaceDetector::FaceDetector(const std::string& model_path, int intra_op_threads,
+                           float score_threshold, float nms_threshold)
+    : session_(ort_env(), model_path.c_str(), session_options(intra_op_threads)),
       input_name_(input_name(session_)),
       score_threshold_(score_threshold),
       nms_threshold_(nms_threshold) {}
@@ -149,8 +149,8 @@ std::vector<Face> FaceDetector::detect_preprocessed(std::vector<float>& input, i
 
 // ---------------- EmotionClassifier ----------------
 
-EmotionClassifier::EmotionClassifier(const std::string& model_path)
-    : session_(ort_env(), model_path.c_str(), session_options()),
+EmotionClassifier::EmotionClassifier(const std::string& model_path, int intra_op_threads)
+    : session_(ort_env(), model_path.c_str(), session_options(intra_op_threads)),
       input_name_(input_name(session_)),
       output_name_(output_name(session_)) {}
 

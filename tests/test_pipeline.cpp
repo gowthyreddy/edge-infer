@@ -63,7 +63,7 @@ TEST_F(PipelineTest, EveryFrameIsProcessedOrDropped) {
         EXPECT_EQ(stats.frames_read, kFrames);
         EXPECT_GT(stats.frames_processed, 0);
         EXPECT_EQ(stats.frames_processed + stats.frames_dropped, stats.frames_read);
-        EXPECT_EQ(stats.latencies_ms.size(), static_cast<size_t>(stats.frames_processed));
+        EXPECT_EQ(stats.results.size(), static_cast<size_t>(stats.frames_processed));
     }
 }
 
@@ -105,4 +105,40 @@ TEST(PipelineErrors, MissingVideoThrows) {
     c.models_dir = (root / "models").string();
     Pipeline pipeline(c);
     EXPECT_THROW(pipeline.run(), std::runtime_error);
+}
+
+// Many faces per frame: classifying them in parallel must give exactly the serial results.
+TEST_F(PipelineTest, ParallelEmotionMatchesSerial) {
+    const fs::path root = EDGE_INFER_ROOT;
+    cv::Mat image = cv::imread((root / "data" / "images" / "robot_class57.png").string());
+    ASSERT_FALSE(image.empty());
+    const std::string path = (fs::temp_directory_path() / "edge_infer_class.avi").string();
+    {
+        cv::VideoWriter writer(path, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'), 30, image.size());
+        ASSERT_TRUE(writer.isOpened());
+        for (int i = 0; i < 3; i++) writer.write(image);
+    }
+
+    auto run = [&](int emotion_threads) {
+        PipelineConfig c = config();
+        c.video_path = path;
+        c.policy = OverflowPolicy::Block;  // keep every frame so the runs are comparable
+        c.emotion_threads = emotion_threads;
+        std::vector<std::vector<Face>> frames;
+        Pipeline(c).run([&](const FrameResult& r) { frames.push_back(r.faces); });
+        return frames;
+    };
+    std::vector<std::vector<Face>> serial = run(1);
+    std::vector<std::vector<Face>> parallel = run(4);
+
+    ASSERT_EQ(serial.size(), 3u);
+    ASSERT_EQ(parallel.size(), serial.size());
+    for (size_t f = 0; f < serial.size(); f++) {
+        ASSERT_GT(serial[f].size(), 10u);  // the class photo
+        ASSERT_EQ(parallel[f].size(), serial[f].size());
+        for (size_t i = 0; i < serial[f].size(); i++) {
+            EXPECT_EQ(parallel[f][i].emotion, serial[f][i].emotion);
+            EXPECT_FLOAT_EQ(parallel[f][i].emotion_prob, serial[f][i].emotion_prob);
+        }
+    }
 }

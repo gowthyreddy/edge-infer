@@ -22,6 +22,12 @@ struct PipelineConfig {
         1;  // per queue; 1 gave the lowest p99 latency (stale frames never wait)
     OverflowPolicy policy = OverflowPolicy::DropOldest;  // when preprocessing falls behind
     int max_frames = 0;                                  // 0 = whole video
+    // threads classifying a frame's faces in parallel (the inference thread is one of them);
+    // the emotion model runs once per face, so frames with many faces are the slowest
+    // Defaults measured on the robot-camera video (README, "Optimizing the emotion stage"):
+    // 2 x 4 beat 4 x 1 on throughput and p99 while using fewer cores.
+    int emotion_threads = 4;
+    int intra_op_threads = 2;  // ONNX Runtime threads inside each model run
 };
 
 struct FrameResult {
@@ -29,6 +35,10 @@ struct FrameResult {
     Clock::time_point captured;  // when the frame was read from the video
     std::vector<Face> faces;
     double latency_ms = 0.0;  // capture -> result delivered
+    // time spent working in each stage; latency minus these is time waiting in queues
+    double preprocess_ms = 0.0;
+    double detect_ms = 0.0;
+    double emotion_ms = 0.0;  // all faces in the frame
 };
 
 struct PipelineStats {
@@ -36,7 +46,7 @@ struct PipelineStats {
     int frames_processed = 0;
     int frames_dropped = 0;  // dropped by the queue policy or skipped as stale
     double seconds = 0.0;
-    std::vector<double> latencies_ms;  // one per processed frame
+    std::vector<FrameResult> results;  // one per processed frame, in order (faces cleared)
 };
 
 // decode -> preprocess (thread pool) -> inference -> output, each on its own thread(s),

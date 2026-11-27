@@ -79,6 +79,105 @@ What this showed:
 - The pipeline sustains ~22 processed frames/s against a 30 fps camera on this machine; the rest are
   dropped as stale, by design.
 
+## Benchmarks
+
+`run_pipeline` is also the benchmark harness. Per processed frame it records time spent working in
+each stage (latency minus these is queue waiting), excludes the first 10 frames as warm-up
+(`--warmup N`), and reports peak memory (max RSS) and CPU time for the whole process via `getrusage`.
+
+Same machine and build as above, single runs:
+
+| | 30 fps, drop-oldest | `--fps 0 --block` |
+|---|---|---|
+| Processed / read | 550 / 780 | 780 / 780 |
+| Throughput | 21.2 frames/s | 11.5 frames/s |
+| Latency p50 / p99 | 48 / 239 ms | 215 / 4923 ms |
+| Preprocess p50 / p99 | 0.4 / 1.1 ms | 0.6 / 1.1 ms |
+| Detect p50 / p99 | 10.7 / 19.8 ms | 10.4 / 18.0 ms |
+| Emotion (all faces) p50 / p99 | 25.2 / 213 ms | 25.1 / 869 ms |
+| Peak memory | 189 MB | 180 MB |
+| CPU | 0.97 cores busy | 1.03 cores busy |
+
+- **The emotion stage is the bottleneck**, not detection: FER+ runs once per face, serially, so
+  its p99 tracks the 37-face class photo. Batching faces or classifying them in parallel is the
+  obvious first optimization.
+- **One core does almost all the work.** The inference thread runs both models in series; the
+  other threads mostly wait.
+- With `--block` nothing is dropped, so latency is just the backlog: ~6 frames in flight at up to
+  ~0.9 s each. Throughput is lower because blocking keeps every slow class-photo frame, which
+  drop-oldest skips.
+
+### Profiling: perf and valgrind
+
+```bash
+cmake -B build-prof -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS=-fno-omit-frame-pointer
+cmake --build build-prof --target run_pipeline
+perf record -e cpu-clock -F 499 --call-graph dwarf,65528 ./build-prof/run_pipeline data/robot_camera.avi --max-frames 400
+perf script | ~/FlameGraph/stackcollapse-perf.pl --tid | ~/FlameGraph/flamegraph.pl > docs/flamegraph.svg
+valgrind --leak-check=full ./build-prof/run_pipeline data/robot_camera.avi --fps 0 --block --max-frames 3
+valgrind --tool=massif ./build-prof/run_pipeline data/robot_camera.avi --fps 0 --block --max-frames 3
+```
+
+perf 6.8 (Ubuntu's generic build on the WSL2 6.6 kernel), `cpu-clock` sampling because WSL2 exposes
+no hardware counters. [Flamegraph](docs/flamegraph.svg), one tower per thread.
+
+- **91% of CPU samples are inside ONNX Runtime, and 92% are on the inference thread.** Decode
+  (FFmpeg) takes ~5%, and both preprocessing workers together ~2%. The pipeline is effectively
+  single-threaded: one thread runs both models back to back.
+- **perf can't look inside ONNX Runtime.** The NuGet `libonnxruntime.so` is stripped (3 exported
+  symbols), so its frames show up as raw addresses, and DWARF unwinding through it fails even with
+  a 64 KB stack copy. That means perf can't split detector from emotion time either; the harness's
+  per-stage timers do that. Seeing which operators dominate needs ONNX Runtime's own profiler
+  (`SessionOptions::EnableProfiling`).
+- **memcheck: clean.** 0 errors; 0 bytes definitely, indirectly or possibly lost; 169 KB still
+  reachable (library globals). Only 3 frames, because memcheck ran detect ~740× and the emotion
+  model ~2,500× slower than native; a 30-frame run had not finished after 28 minutes. 3 frames
+  still cover every code path: decode, pool, both models, queues and shutdown.
+- **massif:** heap peaks at 135 MB while models load, then stays at ~120 MB. Of the steady-state
+  heap, 64 MiB (exactly 2^26 bytes, so an ORT arena chunk rather than the 34 MB of FER+ weights)
+  belongs to the emotion session and 8 MiB to the detector's first run. The other ~55 MB of the
+  189 MB peak RSS is code and libraries (OpenCV, FFmpeg, ONNX Runtime), not heap. Shrinking or
+  disabling ORT's CPU memory arena is a memory optimization to measure.
+
+### Optimizing the emotion stage
+
+FER+ runs once per face, and its input has a fixed batch size of 1, so faces can't be batched
+without editing the model. Two ways to use more cores instead:
+
+- **A. ONNX Runtime intra-op threads** (`--intra-threads`): ORT parallelizes inside each model
+  run. Speeds up every face, including frames with only one face.
+- **B. Faces in parallel** (`--emotion-threads`): a frame's faces are shared between the inference
+  thread and a small pool of helpers through an atomic index, then joined with `std::latch`.
+  `Session::Run` is thread-safe, so they share one session. Only helps frames with several faces.
+  A test checks the parallel results equal the serial ones on the 37-face class photo.
+
+Max speed, no drops (`--fps 0 --block`), every frame including the class photo counted; mean of
+3 runs (1 for intra 4 + emotion 1):
+
+| ORT intra-op | Emotion threads | Throughput | Emotion p50 / p99 | Cores busy |
+|---|---|---|---|---|
+| 1 | 1 (before) | 12.0 fps | 24 / 812 ms | 1.0 |
+| 2 | 1 | 18.4 fps | 14 / 505 ms | |
+| 4 | 1 | 25.3 fps | 10 / 340 ms | 5.6 |
+| 1 | 2 | 17.0 fps | 25 / 468 ms | 1.6 |
+| 1 | 4 | 21.8 fps | 25 / 278 ms | 2.3 |
+| **2** | **4 (new default)** | **27.9 fps** | **13 / 240 ms** | **4.0** |
+
+- B alone leaves p50 untouched (most frames have one face) but cuts the many-face tail most.
+- A with 4 threads burns 5.6 cores for ~4 threads of work: ORT's pool spin-waits between runs.
+  2 intra-op x 4 emotion threads is faster on every metric and uses fewer cores.
+- Detection barely changes (~10 ms → ~9 ms); its share was already small.
+
+At camera rate (30 fps, drop-oldest, the robot's real mode), 3 runs each:
+
+| | Processed / read | Latency p50 / p99 | Emotion p50 / p99 | Cores busy |
+|---|---|---|---|---|
+| Before (1 x 1) | 583 / 780 | 43 / 211 ms | 24 / 190 ms | 1.0 |
+| After (2 x 4) | 691 / 780 | 23 / 100 ms | 13 / 72 ms | 3.0 |
+
+Latency halved at p50 and p99 for 3x the CPU. On a small robot CPU that trade may not be worth it;
+both knobs stay configurable, and the ARM64 runs will decide the defaults there.
+
 ### Sanitizers
 
 All tests run clean under ASan + UBSan and TSan, locally and in CI:
@@ -86,14 +185,17 @@ All tests run clean under ASan + UBSan and TSan, locally and in CI:
 ```bash
 cmake -B build-address -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSANITIZE=address,undefined
 cmake -B build-thread  -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSANITIZE=thread
-setarch $(uname -m) -R ctest --test-dir build-thread   # TSan needs ASLR off on newer kernels
+# TSan needs ASLR off on newer kernels, also while building (gtest test discovery runs the binary)
+setarch $(uname -m) -R cmake --build build-thread
+setarch $(uname -m) -R ctest --test-dir build-thread
 ```
 
 - ASan found a leak when opening a missing video: OpenCV's default backend probes for USB cameras
   through libgphoto2, which leaks. Fixed by opening videos with the FFmpeg backend explicitly.
-- TSan reports inside Intel TBB (OpenCV's thread pool) and GDAL are false positives, since those
-  libraries aren't built with TSan. `tests/tsan.supp` suppresses only those two libraries; our own
-  code is fully checked.
+- TSan reports inside Intel TBB (OpenCV's thread pool), GDAL and ONNX Runtime's own intra-op thread
+  pool are false positives, since those libraries aren't built with TSan. `tests/tsan.supp`
+  suppresses only those three libraries; our own code, including the parallel emotion workers, is
+  fully checked.
 
 ## Models
 

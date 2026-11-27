@@ -6,3 +6,6 @@
 race:libtbb.so
 # OpenCV's image decoding loads GDAL, which takes its own mutexes in an order TSan flags.
 deadlock:libgdal.so
+# ONNX Runtime with more than one intra-op thread runs its own thread pool; reports were races
+# between that pool's threads, inside libonnxruntime (prebuilt, no TSan).
+race:libonnxruntime.so

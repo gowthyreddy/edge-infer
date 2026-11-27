@@ -34,8 +34,8 @@ std::vector<float> preprocess_ferplus(const cv::Mat& gray);
 
 class FaceDetector {
    public:
-    explicit FaceDetector(const std::string& model_path, float score_threshold = 0.7f,
-                          float nms_threshold = 0.3f);
+    explicit FaceDetector(const std::string& model_path, int intra_op_threads = 1,
+                          float score_threshold = 0.7f, float nms_threshold = 0.3f);
     std::vector<Face> detect(const cv::Mat& bgr);
     // Same as detect(), for when preprocess_ultraface() already ran (e.g. on another thread).
     // image_cols/rows are the original image size, used to scale boxes back to pixels.
@@ -51,7 +51,7 @@ class FaceDetector {
 
 class EmotionClassifier {
    public:
-    explicit EmotionClassifier(const std::string& model_path);
+    explicit EmotionClassifier(const std::string& model_path, int intra_op_threads = 1);
     // fills face.emotion and face.emotion_prob
     void classify(const cv::Mat& bgr, Face& face);
 
