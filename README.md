@@ -234,6 +234,47 @@ counts from one run each):
 - FP32 stays the default: the golden tests and CI use the zoo models, and the INT8 files are
   generated locally.
 
+### Python baseline
+
+`reference/baseline.py` is the same pipeline written the obvious way in Python: one loop that
+decodes, detects and classifies each face, with the same models, ONNX Runtime version and
+pre/post-processing as `golden.py`. It processes every frame, so it's compared with
+`run_pipeline --fps 0 --block`. `golden.py`'s detector post-processing loops over all 4,420
+anchors in Python (it mirrors the C++ line by line), which costs ~5 ms per frame; the baseline uses
+a numpy version by default (same boxes and scores on all 52 test images), and `--naive` keeps the
+loop.
+
+```bash
+.venv/bin/python reference/baseline.py data/robot_camera.avi [--int8] [--intra-threads N] [--naive]
+```
+
+Max speed, no drops, mean of 3 runs (1 run for the 2-thread rows). Threads are ORT intra-op x
+emotion; Python has no emotion threads:
+
+| | Threads | FP32 | INT8 | Peak RSS (FP32 / INT8) |
+|---|---|---|---|---|
+| Python, naive post-processing | 1 | 10.8 fps | | 168 MB |
+| Python | 1 | 11.8 fps | 31.6 fps | 168 / 110 MB |
+| C++ | 1 x 1 | 12.0 fps | 34.0 fps | 181 / 128 MB |
+| Python | 2 | 17.6 fps | 40.1 fps | 168 / 112 MB |
+| C++ | 2 x 1 | 18.4 fps | 44.3 fps | 128 MB (INT8) |
+| C++ | 2 x 4 | 27.7 fps | 64.1 fps | 187 / 130 MB |
+
+Per frame (FP32, 1 thread), Python and C++ spend the same time: preprocessing + detect 10.6 vs
+10.7 ms, emotion 24.3 vs 24.4 ms. Both are the same ONNX Runtime calls.
+
+- **C++ alone is only 2–10% faster than reasonable Python.** 91% of the time is inside ONNX
+  Runtime, which is C++ either way. The C++ edge at equal ORT threads comes from running decode
+  and preprocessing on other threads, overlapped with inference, not from faster per-frame code.
+- **The 2x comes from the pipeline design, not the language.** The full C++ pipeline is 2.3x
+  (FP32) and 2.0x (INT8) faster than single-threaded Python, through overlapping stages and
+  classifying faces in parallel. ONNX Runtime releases the GIL, so a Python version with a thread
+  pool for faces could likely close much of that gap too; not measured.
+- **Naive Python is where the language shows:** one per-anchor loop cost as much as the whole
+  detector's preprocessing and post-processing in C++.
+- **Python used less memory** (168 vs 181 MB FP32, 110 vs 128 MB INT8). Not investigated; per-thread
+  malloc arenas in the multithreaded C++ process are a likely suspect.
+
 ### Sanitizers
 
 All tests run clean under ASan + UBSan and TSan, locally and in CI:
