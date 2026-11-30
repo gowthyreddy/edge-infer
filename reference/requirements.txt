@@ -1,3 +1,4 @@
 onnxruntime==1.22.0
+onnx==1.17.0  # only for reference/quantize.py
 opencv-python-headless==4.6.0.66
 numpy<2

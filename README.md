@@ -178,6 +178,62 @@ At camera rate (30 fps, drop-oldest, the robot's real mode), 3 runs each:
 Latency halved at p50 and p99 for 3x the CPU. On a small robot CPU that trade may not be worth it;
 both knobs stay configurable, and the ARM64 runs will decide the defaults there.
 
+### FP32 vs INT8
+
+`reference/quantize.py` makes INT8 copies of both models with ONNX Runtime's static quantization:
+QDQ format, per-channel INT8 weights, INT8 activations. Both models are first converted to opset
+13, which per-channel quantization needs (the zoo models are opset 8 and 9). Calibration uses the 26
+original test images (for FER+, the face crops the FP32 detector finds in them).
+`run_pipeline --int8` loads the `*-int8.onnx` files.
+
+```bash
+.venv/bin/python reference/quantize.py    # writes models/*-int8.onnx, prints the comparison below
+./build/run_pipeline data/robot_camera.avi --int8
+```
+
+**Accuracy.** There are no ground-truth labels, so this is agreement with FP32, measured on the
+26 robot-camera images (same scenes as calibration, different pixels):
+
+| | FP32 vs INT8 |
+|---|---|
+| Model size | detector 1.3 → 0.5 MB, FER+ 35.0 → 8.8 MB |
+| Faces | 83 FP32, 85 INT8; 82 of the 83 found by INT8 (IoU ≥ 0.5) |
+| Box overlap with FP32 | mean IoU 0.82 |
+| Detector score | mean diff 0.019, max 0.11 |
+| Emotion label, FP32 boxes | 83 / 83 identical |
+| Emotion label, end to end | 82 / 82 matched faces identical, probability diff mean 0.04 |
+
+Speed and memory, mean of 3 runs. At max speed, no drops (`--fps 0 --block`):
+
+| Models | Threads (intra-op x emotion) | Throughput | Detect p50 | Emotion p50 / p99 | Peak RSS | Cores |
+|---|---|---|---|---|---|---|
+| FP32 | 1 x 1 | 12.0 fps | 10.3 ms | 24.5 / 822 ms | 181 MB | 1.0 |
+| INT8 | 1 x 1 | 34.0 fps | 8.3 ms | 6.9 / 229 ms | 128 MB | 1.1 |
+| FP32 | 2 x 4 | 27.7 fps | 8.8 ms | 13.2 / 243 ms | 187 MB | 4.1 |
+| INT8 | 2 x 4 | 64.1 fps | 7.9 ms | 3.9 / 62 ms | 130 MB | 3.9 |
+
+At camera rate (30 fps, drop-oldest; latency and cores for INT8 are the mean of 2 runs, frame
+counts from one run each):
+
+| Models | Threads | Processed / read | Latency p50 / p99 | Cores |
+|---|---|---|---|---|
+| FP32 | 1 x 1 | 583 / 780 | 43 / 211 ms | 1.0 |
+| FP32 | 2 x 4 | 691 / 780 | 23 / 100 ms | 3.0 |
+| INT8 | 1 x 1 | 700 / 780 | 15 / 94 ms | 0.6 |
+| INT8 | 2 x 4 | 764 / 780 | 13 / 83 ms | 2.5 |
+
+- **INT8 on one thread beats FP32 on four.** It processes more frames at lower latency using 0.6
+  cores instead of 3. For a robot with a small CPU, this matters more than the threading work.
+- **The gain is almost all in FER+** (3.5x faster per face); the detector improves only ~1.2x.
+  FER+ is dominated by large convolutions that INT8 kernels speed up; UltraFace is small.
+- **Peak memory drops 30%** (181 → 128 MB), most of it from FER+'s weights shrinking 4x.
+- **The cost is box precision.** Emotion labels didn't change on any face, but INT8 boxes move
+  (mean IoU 0.82 with FP32) and the detector found 1 face fewer and 3 more. That matters if a
+  tracker later relies on stable boxes; quantizing only FER+ and keeping the FP32 detector is the
+  fallback, since the detector gains little from INT8 anyway.
+- FP32 stays the default: the golden tests and CI use the zoo models, and the INT8 files are
+  generated locally.
+
 ### Sanitizers
 
 All tests run clean under ASan + UBSan and TSan, locally and in CI:

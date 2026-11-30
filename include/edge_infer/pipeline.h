@@ -28,6 +28,7 @@ struct PipelineConfig {
     // 2 x 4 beat 4 x 1 on throughput and p99 while using fewer cores.
     int emotion_threads = 4;
     int intra_op_threads = 2;  // ONNX Runtime threads inside each model run
+    bool int8 = false;         // use the *-int8.onnx models made by reference/quantize.py
 };
 
 struct FrameResult {

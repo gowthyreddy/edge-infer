@@ -66,8 +66,10 @@ void classify_faces(EmotionClassifier& classifier, const cv::Mat& image, std::ve
 
 Pipeline::Pipeline(const PipelineConfig& config)
     : config_(config),
-      detector_(config.models_dir + "/version-RFB-320.onnx", config.intra_op_threads),
-      classifier_(config.models_dir + "/emotion-ferplus-8.onnx", config.intra_op_threads) {
+      detector_(config.models_dir + "/version-RFB-320" + (config.int8 ? "-int8" : "") + ".onnx",
+                config.intra_op_threads),
+      classifier_(config.models_dir + "/emotion-ferplus-8" + (config.int8 ? "-int8" : "") + ".onnx",
+                  config.intra_op_threads) {
     // We manage threads ourselves; stop OpenCV from starting its own pool inside resize etc.
     // (it would compete with our threads for the same cores).
     cv::setNumThreads(1);

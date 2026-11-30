@@ -1,6 +1,7 @@
 // Runs the multithreaded pipeline on a video file replayed at camera rate and prints a summary.
 // Usage: run_pipeline <video> [--models DIR] [--fps 30] [--threads 2] [--queue 1]
-//                     [--max-frames N] [--emotion-threads 4] [--intra-threads 2] [--warmup N]
+//                     [--max-frames N] [--emotion-threads 4] [--intra-threads 2] [--int8] [--warmup
+//                     N]
 //                     [--block] [--print]
 // Also the benchmark harness: per-stage p50/p99, peak memory (max RSS) and CPU use.
 
@@ -33,11 +34,12 @@ static void print_stage(const char* name, const std::vector<edge_infer::FrameRes
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::fprintf(stderr,
-                     "usage: %s <video> [--models DIR] [--fps 30] [--threads 2] [--queue 1] "
-                     "[--max-frames N] [--emotion-threads 4] [--intra-threads 2] [--warmup N] "
-                     "[--block] [--print]\n",
-                     argv[0]);
+        std::fprintf(
+            stderr,
+            "usage: %s <video> [--models DIR] [--fps 30] [--threads 2] [--queue 1] "
+            "[--max-frames N] [--emotion-threads 4] [--intra-threads 2] [--int8] [--warmup N] "
+            "[--block] [--print]\n",
+            argv[0]);
         return 1;
     }
 
@@ -58,6 +60,8 @@ int main(int argc, char** argv) {
             config.queue_capacity = std::atoi(argv[++i]);
         } else if (arg == "--max-frames" && has_value) {
             config.max_frames = std::atoi(argv[++i]);
+        } else if (arg == "--int8") {
+            config.int8 = true;
         } else if (arg == "--intra-threads" && has_value) {
             config.intra_op_threads = std::atoi(argv[++i]);
         } else if (arg == "--emotion-threads" && has_value) {
@@ -93,8 +97,10 @@ int main(int argc, char** argv) {
         });
 
         std::printf(
-            "policy: %s, threads: preprocess %d, emotion %d, ORT intra-op %d, queue: %zu, "
+            "models: %s, policy: %s, threads: preprocess %d, emotion %d, ORT intra-op %d, queue: "
+            "%zu, "
             "fps: %.1f\n",
+            config.int8 ? "int8" : "fp32",
             config.policy == edge_infer::OverflowPolicy::Block ? "block" : "drop-oldest",
             config.preprocess_threads, config.emotion_threads, config.intra_op_threads,
             config.queue_capacity, config.fps);
