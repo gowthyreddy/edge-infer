@@ -178,6 +178,26 @@ At camera rate (30 fps, drop-oldest, the robot's real mode), 3 runs each:
 Latency halved at p50 and p99 for 3x the CPU. On a small robot CPU that trade may not be worth it;
 both knobs stay configurable, and the ARM64 runs will decide the defaults there.
 
+### ORT thread spinning: off
+
+ONNX Runtime's intra-op worker threads spin-wait between runs by default, each burning a full
+core (it's why 4 intra-op threads cost 5.6 cores above). On a 4-vCPU CI runner under TSan, two
+spinning threads starved the pipeline's own threads: a frame overran its 250 ms slot and
+`CameraRateWithFastPipelineDropsNothing` dropped it. Reproduced locally by pinning TSan to 2–4
+cores (5 failures in 6 runs; 10 passes in 10 with spinning off). Sessions now set
+`session.intra_op.allow_spinning = 0`. The tables above and below were measured with spinning on;
+the cost of turning it off, mean of 2–3 runs:
+
+| Models, threads | Spinning on | Spinning off |
+|---|---|---|
+| FP32 2 x 4, 30 fps | p50 23 / p99 100 ms, 3.0 cores | p50 25 / p99 102 ms, 1.9 cores |
+| FP32 2 x 4, max speed | 27.9 fps, 4.0 cores | 26.7 fps, 3.1 cores |
+| INT8 2 x 4, 30 fps | p50 13 / p99 83 ms, 2.5 cores | p50 15 / p99 89 ms, 1.15 cores |
+| INT8 1 x 1, 30 fps (no ORT pool) | p50 15 / p99 94 ms, 0.6 cores | p50 16 / p99 94 ms, 0.65 cores |
+
+About 2 ms of latency for 40–55% less CPU, and no starving the rest of the process on machines
+with few cores. The right trade for a robot.
+
 ### FP32 vs INT8
 
 `reference/quantize.py` makes INT8 copies of both models with ONNX Runtime's static quantization:

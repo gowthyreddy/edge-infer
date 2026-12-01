@@ -146,8 +146,12 @@ handful of subscribers.
 The two ONNX Runtime intra-op worker threads sit at ~100% each even when there is little to do:
 ORT's thread pool spin-waits between runs by default. That is the same effect that made 4
 intra-op threads cost 5.6 cores in the emotion-stage benchmarks. ORT's
-`session.intra_op.allow_spinning = 0` session option turns it off; worth measuring on the ARM VM,
-where cores are scarce.
+`session.intra_op.allow_spinning = 0` session option turns it off.
+
+Follow-up: it mattered sooner than expected. CI's TSan job (4 vCPUs) started failing
+`CameraRateWithFastPipelineDropsNothing`: the two spinning threads starved the pipeline, one
+frame overran its slot and was dropped. Spinning is now off (README, "ORT thread spinning"):
+about 2 ms more latency, 40–55% less CPU.
 
 ## Tools used
 

@@ -22,6 +22,10 @@ static Ort::Env& ort_env() {
 static Ort::SessionOptions session_options(int intra_op_threads) {
     Ort::SessionOptions opts;
     opts.SetIntraOpNumThreads(intra_op_threads);  // threads ORT uses inside one Run() call
+    // ORT's pool threads spin-wait between runs by default, each burning a full core. With 2-4
+    // cores (CI runners, the robot) two spinning threads starved the pipeline's own threads:
+    // a frame overran its 250 ms slot under TSan and was dropped. Sleep instead.
+    opts.AddConfigEntry("session.intra_op.allow_spinning", "0");
     opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
     return opts;
 }
