@@ -1,6 +1,9 @@
 #pragma once
 
+#include <pthread.h>
+
 #include <functional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -8,13 +11,18 @@
 
 namespace edge_infer {
 
+// Names the calling thread for top -H, perf and gdb (Linux keeps at most 15 characters).
+inline void set_thread_name(const std::string& name) {
+    pthread_setname_np(pthread_self(), name.substr(0, 15).c_str());
+}
+
 // Fixed number of worker threads pulling tasks from a BoundedQueue.
 // The queue's policy decides what submit() does when the workers fall behind:
 // Block makes the caller wait, DropOldest discards the oldest waiting task.
 class ThreadPool {
    public:
     ThreadPool(size_t num_threads, size_t queue_capacity,
-               OverflowPolicy policy = OverflowPolicy::Block);
+               OverflowPolicy policy = OverflowPolicy::Block, const std::string& name = "pool");
     ~ThreadPool();  // calls shutdown()
 
     ThreadPool(const ThreadPool&) = delete;

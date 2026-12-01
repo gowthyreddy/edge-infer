@@ -294,6 +294,149 @@ setarch $(uname -m) -R ctest --test-dir build-thread
   suppresses only those three libraries; our own code, including the parallel emotion workers, is
   fully checked.
 
+## Network front end
+
+The robot's behavior logic doesn't run inside this process: it connects over TCP and subscribes
+to results. `serve` runs the pipeline and pushes every result to all subscribers.
+
+```bash
+./build/serve data/robot_camera.avi --port 7000 [--int8] [--bind 127.0.0.1]
+```
+
+### Protocol
+
+Every message is a `u32` little-endian payload length followed by the payload; byte 0 of the
+payload is the type ([protocol.h](include/edge_infer/protocol.h)):
+
+```
+Subscribe  client -> server   [1]
+Result     server -> client   [2] [u32 frame_id] [i64 captured_ns] [u16 num_faces]
+                              num_faces x ([f32 x y w h] [f32 score] [i8 emotion] [f32 prob])
+```
+
+- Fields are written byte by byte in a fixed order, not by copying structs, so there is no
+  padding and the bytes are the same on x86-64 and ARM64.
+- `FrameReader` turns the byte stream back into messages. TCP can split a read anywhere, including
+  inside the length prefix, so it keeps the leftover bytes until the rest arrive. A length of 0 or
+  over 2 MiB marks the stream bad and the server closes that client: the length comes from the
+  network, so it isn't trusted to size a buffer.
+- `captured_ns` is the steady clock (`CLOCK_MONOTONIC`), so capture → client latency can be
+  measured by any client on the same machine.
+
+### Server
+
+```
+pipeline output thread --publish()--> inbox (mutex) + eventfd --> epoll thread --> per-client queues --> sockets
+```
+
+- **One thread, one `epoll` loop, non-blocking sockets.** Results are small and sending is cheap,
+  so one thread is enough; inference is the expensive part and stays in the pipeline.
+- **Level-triggered, not edge-triggered.** Edge-triggered saves some wakeups but every handler
+  must drain its socket to `EAGAIN`, or the connection hangs. Level-triggered is harder to get
+  wrong. `EPOLLOUT` is registered only while a client has unsent data; otherwise it would fire
+  on every loop.
+- **`publish()` never blocks.** It encodes once and hands the shared bytes to the loop through a
+  small inbox, then wakes it with an `eventfd`. The pipeline's output thread never touches a socket.
+- **Slow clients lose their oldest results, not everyone's latency.** Each client has its own
+  queue (64 results); when it is full, the oldest unsent result is dropped, as in the frame
+  queues. A result that is partly sent is never dropped, since that would corrupt the stream.
+- **One `sendmsg` per client per pass, with partial writes:** everything queued for a client goes
+  out in one call (one `iovec` per result), so a client that fell behind costs one system call,
+  not one per result. The kernel may take only part of it, ending anywhere, even mid-result; the
+  client keeps an offset into the front result and continues on the next `EPOLLOUT`.
+- **Epoll events carry a connection id, not the fd.** If a client is closed earlier in the same
+  batch of events, the kernel can hand its fd number to a new connection; a stale event for the
+  old fd must not reach the new one.
+- `TCP_NODELAY` on every client (results are small; Nagle would delay them), `MSG_NOSIGNAL` on
+  sends (a vanished client returns `EPIPE` instead of killing the process with `SIGPIPE`), and a
+  loopback-only bind by default.
+
+### Timeouts and shutdown
+
+Two timeouts, both without adding anything to the protocol:
+
+- **Subscribe timeout (5 s):** a client that connects but never sends `Subscribe` is closed, so
+  idle connections can't pile up.
+- **Write-stall timeout (5 s):** a subscriber with unsent results whose socket hasn't accepted a
+  single byte in 5 s is closed. This is how the server notices a peer that vanished without
+  closing the connection (cable pulled, crashed host): no FIN ever arrives, but results arrive ~30
+  times a second, so a live subscriber always makes progress. A client that reads slowly but
+  steadily is not affected.
+- `epoll_wait` wakes at least every 250 ms and sweeps all clients for expired deadlines. That is
+  O(clients) per tick; a timer heap keyed by deadline is the upgrade if this ever serves thousands.
+
+**Graceful shutdown.** `serve` stops on SIGTERM or SIGINT (Ctrl-C):
+
+1. Both signals are blocked at the start of `main`, before any thread exists, so every thread
+   (including ONNX Runtime's) inherits the mask. One thread waits for them with `sigtimedwait`.
+   No signal handler: a handler may only call async-signal-safe functions, while this thread can
+   call anything.
+2. The first signal stops only the pipeline. It drains in order (decode, preprocessing, inference),
+   and the results of frames already in flight are still published.
+3. Then the server stops: it closes the listening socket, keeps sending what is queued for up to
+   1 s, and closes every client. Clients see EOF after the last complete message.
+4. A second signal exits immediately (`_Exit(1)`), for when shutdown hangs.
+
+Checked end to end: SIGTERM and SIGINT both exit with code 0 after printing the summary, and a
+subscriber receives valid results and then a clean EOF. Two SIGTERMs sent back to back count as
+one: Linux merges a pending standard signal with a repeat of itself. The forced exit on a real
+second signal is not exercised: shutdown takes ~170 ms here, too short to hit by hand.
+
+Tests ([test_server.cpp](tests/test_server.cpp)): messages fed one byte at a time and in arbitrary
+chunks, malformed lengths and payloads, 50 subscribers receiving every result in order, a client
+with a 4 KB receive buffer that stops reading while 2,000 results of ~5 KB each are published
+(the other client gets the latest result, `publish()` doesn't wait, and the slow client's stream
+is still valid with every send partial), a client sending a 4 GB length prefix, disconnects, both
+timeouts (and that a slow-but-reading client is kept), and shutdown delivering 10 MB of queued
+results after `stop()`. That last test needs more data than loopback socket buffers hold (~4 MB):
+with less, the kernel had buffered everything and the test passed even with the drain disabled.
+
+### Load test
+
+`loadgen` opens N subscriber connections on one epoll thread (a thread per client would compete
+with the server for CPU), timestamps every result it receives, and reports capture → client
+latency over all of them, plus results and frame-id gaps per client. `serve --wait-subscribers N`
+starts the video only once all N are subscribed, so every client sees the same run.
+
+```bash
+./build/serve data/robot_camera.avi --int8 --wait-subscribers 1000 &
+./build/loadgen --clients 1000
+```
+
+Same machine as above (server, pipeline and load generator share its 16 logical CPUs), INT8 models,
+2 x 4 threads, the 26 s video at 30 fps; one run per row. "Pipeline" is capture → `publish()`
+inside `serve`, so the difference to the client column is what the network path adds.
+
+| Clients | Results per client | Capture → client p50 / p99 | Pipeline p50 / p99 | `serve` CPU | `serve` max RSS |
+|---|---|---|---|---|---|
+| 1 | 764 | 13.7 / 85.0 ms | 13.3 / 84.7 ms | 226% | 130 MB |
+| 10 | 764 | 14.0 / 76.3 ms | 13.6 / 74.7 ms | 226% | 129 MB |
+| 100 | 766 | 14.5 / 83.1 ms | 13.5 / 80.7 ms | 232% | 130 MB |
+| 500 | 765 | 16.7 / 84.9 ms | 12.7 / 77.2 ms | 243% | 130 MB |
+| 1000 | 765 | 19.9 / 88.7 ms | 12.7 / 77.6 ms | 258% | 132 MB |
+| 2000 | 766 | 26.8 / 110.8 ms | 12.8 / 82.3 ms | 290% | 132 MB |
+| 3000 | 766 | 57.4 / 176.8 ms | 13.6 / 84.7 ms | 318% | 133 MB |
+| 5000 | 766 | 86.6 / 283.0 ms | 13.9 / 85.2 ms | 316% | 136 MB |
+
+- **Every client received every result the pipeline produced, at every size, and the server
+  dropped nothing.** The ~15 frame-id gaps per client are the pipeline's own drop-oldest skips,
+  identical for all clients.
+- **The network path adds ~0.4 ms at p50 with few clients, ~7 ms at 1000, ~14 ms at 2000:** one
+  `sendmsg` per client per frame at ~16 µs each, so the last client is reached ~16 µs x N after
+  the first. Spreading clients over several epoll threads would cut that.
+- **Fan-out is cheap in CPU and memory:** ~30% of a core above the pipeline at 1000 clients
+  (30,000 sends/s), and memory barely grows, since a result is encoded once and shared by every
+  client's queue.
+- From 3000 clients the single-threaded load generator is itself at ~90% CPU, so those rows
+  partly measure the client.
+
+**Debugging session:** the first version of this table had 2000 clients at **1219 ms p50, 2513 ms
+p99**, with nothing dropped. `ss`, `top -H` with named threads, `/proc` CPU times and `strace`
+traced it to the server sending each queued result with its own `send()`: the further behind the
+loop fell, the more system calls each pass cost. Sending a client's whole queue with one
+`sendmsg` fixed it (27 ms p50). Full write-up:
+[docs/debugging-2000-clients.md](docs/debugging-2000-clients.md).
+
 ## Models
 
 [UltraFace RFB-320](https://github.com/onnx/models/tree/main/validated/vision/body_analysis/ultraface)

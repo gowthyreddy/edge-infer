@@ -5,10 +5,14 @@
 
 namespace edge_infer {
 
-ThreadPool::ThreadPool(size_t num_threads, size_t queue_capacity, OverflowPolicy policy)
+ThreadPool::ThreadPool(size_t num_threads, size_t queue_capacity, OverflowPolicy policy,
+                       const std::string& name)
     : tasks_(queue_capacity, policy) {
     for (size_t i = 0; i < num_threads; i++) {
-        workers_.emplace_back([this] { worker_loop(); });
+        workers_.emplace_back([this, name] {
+            set_thread_name(name);
+            worker_loop();
+        });
     }
 }
 

@@ -50,7 +50,8 @@ set_target_properties(onnxruntime PROPERTIES
     INTERFACE_INCLUDE_DIRECTORIES ${onnxruntime_SOURCE_DIR}/build/native/include)
 
 # ---------------- library ----------------
-add_library(edge_infer src/models.cpp src/thread_pool.cpp src/pipeline.cpp)
+add_library(edge_infer src/models.cpp src/thread_pool.cpp src/pipeline.cpp src/protocol.cpp
+                       src/server.cpp)
 target_include_directories(edge_infer PUBLIC include)
 target_link_libraries(edge_infer PUBLIC ${OpenCV_LIBS} onnxruntime Threads::Threads)
 
@@ -61,11 +62,17 @@ target_link_libraries(infer_image PRIVATE edge_infer)
 add_executable(run_pipeline apps/run_pipeline.cpp)
 target_link_libraries(run_pipeline PRIVATE edge_infer)
 
+add_executable(serve apps/serve.cpp)
+target_link_libraries(serve PRIVATE edge_infer)
+
+add_executable(loadgen apps/loadgen.cpp)
+target_link_libraries(loadgen PRIVATE edge_infer)
+
 # ---------------- tests ----------------
 enable_testing()
 find_package(GTest REQUIRED)
 add_executable(unit_tests tests/test_models.cpp tests/test_golden.cpp tests/test_concurrency.cpp
-                          tests/test_pipeline.cpp)
+                          tests/test_pipeline.cpp tests/test_server.cpp)
 target_link_libraries(unit_tests PRIVATE edge_infer GTest::gtest_main)
 target_compile_definitions(unit_tests PRIVATE EDGE_INFER_ROOT="${CMAKE_SOURCE_DIR}")
 include(GoogleTest)

@@ -89,17 +89,20 @@ PipelineStats Pipeline::run(const std::function<void(const FrameResult&)>& on_re
     // stage, so stale frames must be dropped right in front of it: dropping only at the pool's
     // input let preprocessed frames pile up there and pushed p99 latency to ~0.8 s.
     // Results are never dropped; the output stage is fast.
-    ThreadPool preprocess_pool(config_.preprocess_threads, config_.queue_capacity, config_.policy);
+    ThreadPool preprocess_pool(config_.preprocess_threads, config_.queue_capacity, config_.policy,
+                               "preprocess");
     BoundedQueue<PreparedFrame> prepared(config_.queue_capacity, config_.policy);
     BoundedQueue<FrameResult> results(config_.queue_capacity, OverflowPolicy::Block);
     // helpers for the inference thread's per-face emotion work; Block, so no face is ever dropped
     const int emotion_helpers = std::max(config_.emotion_threads - 1, 0);
-    ThreadPool emotion_pool(emotion_helpers, std::max(emotion_helpers, 1), OverflowPolicy::Block);
+    ThreadPool emotion_pool(emotion_helpers, std::max(emotion_helpers, 1), OverflowPolicy::Block,
+                            "emotion");
     int stale_skipped = 0;            // written only by the inference thread
     std::exception_ptr worker_error;  // written only by the inference thread
 
     // ---- decode thread: read frames at camera rate, hand each one to the pool ----
     std::thread decode_thread([&] {
+        set_thread_name("decode");
         const auto period = std::chrono::duration_cast<Clock::duration>(
             std::chrono::duration<double>(config_.fps > 0 ? 1.0 / config_.fps : 0.0));
         Clock::time_point next_frame = Clock::now();
@@ -136,6 +139,7 @@ PipelineStats Pipeline::run(const std::function<void(const FrameResult&)>& on_re
 
     // ---- inference thread: detector + emotion classifier ----
     std::thread inference_thread([&] {
+        set_thread_name("inference");
         try {
             int last_id = -1;
             while (std::optional<PreparedFrame> p = prepared.pop()) {
