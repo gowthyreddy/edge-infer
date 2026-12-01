@@ -9,6 +9,8 @@ WORKDIR /src
 COPY . .
 RUN cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build --target serve run_pipeline
 RUN ./models/download.sh
+# the NuGet package holds both linux-x64 and linux-arm64; keep the one for this architecture
+RUN mkdir /out && a=$(uname -m | sed -e 's/x86_64/x64/' -e 's/aarch64/arm64/')     && cp -a build/_deps/onnxruntime-src/runtimes/linux-$a/native/libonnxruntime.so* /out/
 
 FROM ubuntu:24.04
 # ponytail: pulls in all of libopencv-dev's runtime deps; trim to the 4 OpenCV libs if image size matters.
@@ -17,9 +19,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends libopencv-video
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /src/build/serve /src/build/run_pipeline ./
-COPY --from=build /src/build/_deps/onnxruntime-src/runtimes/ ./runtimes/
+COPY --from=build /out/ ./
 COPY --from=build /src/models/*.onnx ./models/
-RUN set -e; d=$(ls -d runtimes/linux-*/native); cp $d/libonnxruntime.so* . ; rm -rf runtimes
 ENV LD_LIBRARY_PATH=/app
 EXPOSE 7000
 # video is mounted: docker run -v $PWD/data:/data ... /data/robot_camera.avi
