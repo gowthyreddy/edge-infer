@@ -52,6 +52,22 @@ jobs:
             | head -n 10 | sed -e 's/%/%25/g' -e 's/^/::error::/'
           exit $status
 
+  docker:
+    # Builds the image natively on each architecture (no QEMU).
+    name: docker-${{ matrix.arch }}
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t edge-infer:${{ matrix.arch }} .
+      - name: Smoke test (every shared library resolves)
+        run: |
+          docker run --rm --entrypoint sh edge-infer:${{ matrix.arch }} -c             '! ldd ./serve ./run_pipeline | grep "not found"'
+
   format:
     runs-on: ubuntu-24.04
     steps:
