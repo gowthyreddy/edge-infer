@@ -42,7 +42,15 @@ jobs:
       - name: Build
         run: cmake --build build
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        # Failing tests and sanitizer summaries also become annotations: they show on the run
+        # page and in the API without opening the log (which needs a sign-in to read).
+        run: |
+          set +e
+          ctest --test-dir build --output-on-failure 2>&1 | tee test.log
+          status=${PIPESTATUS[0]}
+          grep -E '\*\*\*(Failed|Exception|Timeout)|: Failure$|Expected|Which is|SUMMARY: |FATAL' test.log \
+            | head -n 10 | sed -e 's/%/%25/g' -e 's/^/::error::/'
+          exit $status
 
   format:
     runs-on: ubuntu-24.04
