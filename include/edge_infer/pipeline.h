@@ -29,6 +29,9 @@ struct PipelineConfig {
     int emotion_threads = 4;
     int intra_op_threads = 2;  // ONNX Runtime threads inside each model run
     bool int8 = false;         // use the *-int8.onnx models made by reference/quantize.py
+    // Skipping work between frames (see tracker.h). 1 and 1 = detect and classify every frame.
+    int detect_every = 1;    // run the face detector on every Nth frame, track faces in between
+    int classify_every = 1;  // reclassify a face's emotion at most every Nth frame
 };
 
 struct FrameResult {

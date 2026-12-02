@@ -38,7 +38,7 @@ int main(int argc, char** argv) {
             stderr,
             "usage: %s <video> [--models DIR] [--fps 30] [--threads 2] [--queue 1] "
             "[--max-frames N] [--emotion-threads 4] [--intra-threads 2] [--int8] [--warmup N] "
-            "[--block] [--print]\n",
+            "[--detect-every N] [--classify-every N] [--block] [--print]\n",
             argv[0]);
         return 1;
     }
@@ -66,6 +66,10 @@ int main(int argc, char** argv) {
             config.intra_op_threads = std::atoi(argv[++i]);
         } else if (arg == "--emotion-threads" && has_value) {
             config.emotion_threads = std::atoi(argv[++i]);
+        } else if (arg == "--detect-every" && has_value) {
+            config.detect_every = std::atoi(argv[++i]);
+        } else if (arg == "--classify-every" && has_value) {
+            config.classify_every = std::atoi(argv[++i]);
         } else if (arg == "--warmup" && has_value) {
             warmup = std::atoi(argv[++i]);
         } else if (arg == "--block") {
@@ -78,7 +82,7 @@ int main(int argc, char** argv) {
         }
     }
     if (config.preprocess_threads < 1 || config.queue_capacity < 1 || config.emotion_threads < 1 ||
-        config.intra_op_threads < 1) {
+        config.intra_op_threads < 1 || config.detect_every < 1 || config.classify_every < 1) {
         std::fprintf(stderr, "--threads, --queue and --emotion-threads must be at least 1\n");
         return 1;
     }
@@ -89,9 +93,9 @@ int main(int argc, char** argv) {
             if (!print_results) return;
             std::printf("frame %d: %zu face(s), %.1f ms", r.frame_id, r.faces.size(), r.latency_ms);
             for (const edge_infer::Face& f : r.faces) {
-                std::printf("  [%s %.2f]",
+                std::printf("  [%s %.2f @ %.0f,%.0f,%.0f,%.0f]",
                             f.emotion >= 0 ? edge_infer::kEmotionLabels[f.emotion] : "-",
-                            f.emotion_prob);
+                            f.emotion_prob, f.box.x, f.box.y, f.box.width, f.box.height);
             }
             std::printf("\n");
         });

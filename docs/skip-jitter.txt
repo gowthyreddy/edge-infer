@@ -1,0 +1,81 @@
+# data/robot_camera_jitter.avi, x86_64, pinned to cpus 0,2, FP32, 1 preprocess thread, 2 emotion threads, 1 ORT thread
+
+## detect-every 1, classify-every 1
+recall=1.000 precision=1.000 mean_iou=1.000 label_agree=1.000 faces_ref=2335
+throughput: 17.8 processed frames/s over 43.72 s
+CPU: 70.86 s user+sys = 1.62 cores busy on average
+frames read: 780, processed: 628, dropped: 152
+  latency      p50   37.58 ms   p99  149.33 ms
+CPU: 30.94 s user+sys = 1.19 cores busy on average
+
+## detect-every 2, classify-every 1
+recall=0.934 precision=0.931 mean_iou=0.940 label_agree=0.995 faces_ref=2335
+throughput: 16.4 processed frames/s over 47.48 s
+CPU: 76.56 s user+sys = 1.61 cores busy on average
+frames read: 780, processed: 653, dropped: 127
+  latency      p50   34.99 ms   p99  137.69 ms
+CPU: 29.09 s user+sys = 1.12 cores busy on average
+
+## detect-every 4, classify-every 1
+recall=0.901 precision=0.895 mean_iou=0.900 label_agree=0.993 faces_ref=2335
+throughput: 18.9 processed frames/s over 41.34 s
+CPU: 68.07 s user+sys = 1.65 cores busy on average
+frames read: 780, processed: 642, dropped: 138
+  latency      p50   29.10 ms   p99  159.84 ms
+CPU: 28.93 s user+sys = 1.11 cores busy on average
+
+## detect-every 8, classify-every 1
+recall=0.889 precision=0.862 mean_iou=0.868 label_agree=0.991 faces_ref=2335
+throughput: 18.0 processed frames/s over 43.39 s
+CPU: 73.10 s user+sys = 1.68 cores busy on average
+frames read: 780, processed: 645, dropped: 135
+  latency      p50   28.65 ms   p99  157.43 ms
+CPU: 29.06 s user+sys = 1.12 cores busy on average
+
+## detect-every 1, classify-every 2
+recall=1.000 precision=1.000 mean_iou=1.000 label_agree=0.994 faces_ref=2335
+throughput: 24.2 processed frames/s over 32.29 s
+CPU: 51.59 s user+sys = 1.60 cores busy on average
+frames read: 780, processed: 669, dropped: 111
+  latency      p50   19.24 ms   p99  139.86 ms
+CPU: 25.90 s user+sys = 1.00 cores busy on average
+
+## detect-every 1, classify-every 4
+recall=1.000 precision=1.000 mean_iou=1.000 label_agree=0.993 faces_ref=2335
+throughput: 28.1 processed frames/s over 27.80 s
+CPU: 44.85 s user+sys = 1.61 cores busy on average
+frames read: 780, processed: 684, dropped: 96
+  latency      p50   12.78 ms   p99  146.15 ms
+CPU: 22.73 s user+sys = 0.87 cores busy on average
+
+## detect-every 1, classify-every 8
+recall=1.000 precision=1.000 mean_iou=1.000 label_agree=0.990 faces_ref=2335
+throughput: 30.7 processed frames/s over 25.44 s
+CPU: 42.56 s user+sys = 1.67 cores busy on average
+frames read: 780, processed: 675, dropped: 105
+  latency      p50   12.19 ms   p99  141.89 ms
+CPU: 21.79 s user+sys = 0.84 cores busy on average
+
+## detect-every 1, classify-every 16
+recall=1.000 precision=1.000 mean_iou=1.000 label_agree=0.993 faces_ref=2335
+throughput: 31.5 processed frames/s over 24.74 s
+CPU: 41.41 s user+sys = 1.67 cores busy on average
+frames read: 780, processed: 678, dropped: 102
+  latency      p50   12.37 ms   p99  148.87 ms
+CPU: 20.88 s user+sys = 0.80 cores busy on average
+
+## detect-every 4, classify-every 8
+recall=0.901 precision=0.895 mean_iou=0.900 label_agree=0.989 faces_ref=2335
+throughput: 37.6 processed frames/s over 20.77 s
+CPU: 36.00 s user+sys = 1.73 cores busy on average
+frames read: 780, processed: 694, dropped: 86
+  latency      p50   11.01 ms   p99  134.84 ms
+CPU: 18.12 s user+sys = 0.70 cores busy on average
+
+## detect-every 8, classify-every 16
+recall=0.889 precision=0.862 mean_iou=0.868 label_agree=0.987 faces_ref=2335
+throughput: 39.7 processed frames/s over 19.63 s
+CPU: 35.66 s user+sys = 1.82 cores busy on average
+frames read: 780, processed: 682, dropped: 98
+  latency      p50   10.22 ms   p99  154.40 ms
+CPU: 18.12 s user+sys = 0.70 cores busy on average

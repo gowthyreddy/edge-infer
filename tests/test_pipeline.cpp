@@ -78,6 +78,23 @@ TEST_F(PipelineTest, CameraRateWithFastPipelineDropsNothing) {
     EXPECT_EQ(stats.frames_dropped, 0);
 }
 
+TEST_F(PipelineTest, SkippingWorkStillClassifiesEveryFaceInEveryFrame) {
+    PipelineConfig c = config();
+    c.policy = OverflowPolicy::Block;  // every frame is processed, so every frame is checked
+    c.preprocess_threads = 1;  // one thread keeps frames in order, so none is skipped as stale
+    c.detect_every = 4;
+    c.classify_every = 5;
+    Pipeline pipeline(c);
+    int frames = 0;
+    PipelineStats stats = pipeline.run([&](const FrameResult& r) {
+        frames++;
+        EXPECT_GE(r.faces.size(), 1u);  // the face is tracked through the frames without detection
+        for (const Face& f : r.faces) EXPECT_GE(f.emotion, 0);  // carried over or fresh
+    });
+    EXPECT_EQ(frames, kFrames);
+    EXPECT_EQ(stats.frames_dropped, 0);
+}
+
 TEST_F(PipelineTest, EarlyStopFromCallback) {
     PipelineConfig c = config();
     c.policy = OverflowPolicy::Block;  // no drops, so at least 3 results are guaranteed

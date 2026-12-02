@@ -59,6 +59,8 @@ Regenerate with `python reference/make_chart.py`.
 - **C++ alone is only 2-10% faster than reasonable Python** (12.0 vs 11.8 fps): 91% of the time is
   inside ONNX Runtime either way. The 2x comes from the pipeline design.
 - **A second preprocessing thread did nothing:** preprocessing takes ~0.5 ms.
+- **Skipping the detector with a tracker gained at most ~12%** and lost 3-13% of faces; skipping
+  classification is what saves time.
 - **More emotion threads than cores did nothing** (4 threads on 2 cores, both machines).
 - **ORT intra-op threads burned cores spinning** until spinning was turned off.
 - **INT8 moved boxes** (mean IoU 0.82 with FP32) although labels did not change.
@@ -73,9 +75,9 @@ Regenerate with `python reference/make_chart.py`.
 - **The pipeline does not keep up with a 30 fps camera on 2 ARM cores** (~14 fps; the rest are
   dropped by design). Overlapping detection with emotion classification across frames is the
   obvious next step, not done.
-- **Not done from the original plan:** skipping detection on some frames with a cheap tracker, the
-  XNNPACK execution provider comparison, and ONNX Runtime operator profiling (perf cannot look
-  inside the stripped library).
+- **Not done from the original plan:** the XNNPACK execution provider comparison and ONNX Runtime
+  operator profiling (perf cannot look inside the stripped library). Frame skipping was tested on
+  x86-64 only, on videos whose expressions never change (see "Skipping work between frames").
 - The server uses one epoll thread: at 3000+ clients latency grows with the client count.
 
 ## Setup (Ubuntu 24.04 / WSL)
@@ -370,6 +372,92 @@ Per frame (FP32, 1 thread), Python and C++ spend the same time: preprocessing + 
   detector's preprocessing and post-processing in C++.
 - **Python used less memory** (168 vs 181 MB FP32, 110 vs 128 MB INT8). Not investigated; per-thread
   malloc arenas in the multithreaded C++ process are a likely suspect.
+
+### Skipping work between frames
+
+Faces barely move between consecutive frames, so running both models on every frame may be wasted
+work. `FaceTracker` ([tracker.h](include/edge_infer/tracker.h)) tests two ways to skip:
+
+- `--detect-every N`: run the detector on every Nth frame; in between, follow each face by
+  template matching on a half-size grayscale copy of the frame (OpenCV `matchTemplate`, a 12 px
+  search margin). The detector also runs whenever no face is tracked, so a newcomer is found at
+  once. Tracking only shifts a box; it does not follow zoom.
+- `--classify-every R`: a face goes to the emotion model when it is new, when R frames passed since
+  its last classification, or when it moved or changed size by more than 25% of its box since
+  then. Otherwise it keeps its last label.
+
+Counts are in frames the pipeline processed, not camera frames. Defaults (1 and 1) skip nothing
+and take the original code path.
+
+```bash
+.venv/bin/python reference/make_video.py --jitter     # data/robot_camera_jitter.avi
+CPU_LIST=0,2 ./scripts/bench_skip.sh data/robot_camera.avi | tee skip.txt
+```
+
+**Method.** The reference is the every-frame run (`N = R = 1`, `--block`, no drops) on the same
+video; `reference/compare_skip.py` matches its faces to the other run's faces frame by frame
+(IoU >= 0.5). Recall is the share of reference faces found, precision the share of reported
+faces that are in the reference, label agreement the share of matched faces with the same
+emotion. Throughput is at max speed, cores busy and p99 latency at 30 fps with drop-oldest.
+x86-64 as above, pinned to 2 physical cores, FP32, 1 preprocessing thread, 2 emotion threads,
+1 ORT thread; single runs. Raw output: [docs/skip-drift.txt](docs/skip-drift.txt),
+[docs/skip-jitter.txt](docs/skip-jitter.txt).
+
+Two videos: `robot_camera.avi` (each image drifts 1 px per frame) and `robot_camera_jitter.avi`
+(a wobble of up to ~6 px per frame plus zoom). Both are made of 26 still photos with a hard cut
+every 30 frames.
+
+| Detect every / classify every | Recall | Precision | Label agree | Max speed (fps) | Cores at 30 fps | p99 at 30 fps |
+|---|---|---|---|---|---|---|
+| **drift video** | | | | | | |
+| 1 / 1 (reference) | 1.000 | 1.000 | 1.000 | 18.0 | 1.17 | 147 ms |
+| 2 / 1 | 0.967 | 0.975 | 1.000 | 19.3 | 1.11 | 142 ms |
+| 4 / 1 | 0.935 | 0.931 | 0.997 | 19.6 | 1.12 | 136 ms |
+| 8 / 1 | 0.865 | 0.855 | 0.993 | 20.1 | 1.12 | 138 ms |
+| 1 / 2 | 1.000 | 1.000 | 0.999 | 29.0 | 1.00 | 123 ms |
+| 1 / 4 | 1.000 | 1.000 | 0.997 | 40.1 | 0.81 | 119 ms |
+| 1 / 8 | 1.000 | 1.000 | 0.995 | 53.5 | 0.68 | 100 ms |
+| 1 / 16 | 1.000 | 1.000 | 0.997 | 57.6 | 0.64 | 92 ms |
+| 4 / 8 | 0.935 | 0.931 | 0.996 | 72.0 | 0.52 | 95 ms |
+| **jitter video** | | | | | | |
+| 1 / 1 (reference) | 1.000 | 1.000 | 1.000 | 17.8 | 1.19 | 149 ms |
+| 2 / 1 | 0.934 | 0.931 | 0.995 | 16.4 | 1.12 | 138 ms |
+| 4 / 1 | 0.901 | 0.895 | 0.993 | 18.9 | 1.11 | 160 ms |
+| 8 / 1 | 0.889 | 0.862 | 0.991 | 18.0 | 1.12 | 157 ms |
+| 1 / 2 | 1.000 | 1.000 | 0.994 | 24.2 | 1.00 | 140 ms |
+| 1 / 4 | 1.000 | 1.000 | 0.993 | 28.1 | 0.87 | 146 ms |
+| 1 / 8 | 1.000 | 1.000 | 0.990 | 30.7 | 0.84 | 142 ms |
+| 1 / 16 | 1.000 | 1.000 | 0.993 | 31.5 | 0.80 | 149 ms |
+| 4 / 8 | 0.901 | 0.895 | 0.989 | 37.6 | 0.70 | 135 ms |
+
+(The 8 / 16 rows are in the raw files: 94.1 fps at 0.44 cores on the drift video, 39.7 fps at 0.70
+cores on the jitter video, recall 0.865 and 0.889.)
+
+- **Skipping the detector is not worth it here.** The detector takes ~10 ms per frame against
+  ~25 ms for the emotion stage at p50, so running it every 8th frame gains at most ~12% throughput (18.0 to 20.1 fps) and on the jitter
+  video nothing measurable, while recall falls to 0.87-0.89.
+- **Skipping classification is the lever.** The emotion model is most of the per-frame cost, so
+  `--classify-every 8` triples max-speed throughput on the drift video (18.0 to 53.5 fps), cuts
+  cores busy at 30 fps from 1.17 to 0.68 and p99 from 147 to 100 ms. On the jitter video the gain
+  is much smaller (30.7 fps, 0.84 cores): faces that move more than a quarter of their box are
+  reclassified, so a moving face costs almost as much as before.
+- **The accuracy numbers are optimistic for expressions and pessimistic for detection.**
+  - Both videos are still photos, so a face's expression never changes within a scene. Label
+    agreement of 99-100% therefore does not show that skipping 7 of 8 classifications is safe for
+    real faces; it only shows that stale labels are fine when nothing changes. A real test needs
+    video of changing expressions with labels, which I do not have.
+  - The reference detector is itself unstable: it finds borderline faces in one frame and not in
+    the next. The every-frame run agrees with its own previous frame on only 93.8% of faces
+    (recall) and 94.1% (precision), so part of the recall loss above is the reference flickering,
+    not tracking mistakes. I did not separate the two causes further.
+  - Recall is lowest at the first frame of each scene (0.76 with N = 8): a hard cut leaves some
+    tracks matching by accident until the next detection.
+- Not measured: ARM64 (the emotion stage is a larger share there, 58 of 74 ms per frame, so
+  classification skipping should gain more, but that is a guess), INT8 models, and any change to
+  how often a face is classified when it is stationary but changing expression.
+- **Defaults stay at 1 / 1.** If this were used on the robot, `--classify-every 4` (a label at
+  most 4 processed frames old, ~0.13 s at 30 fps if none are dropped) is the setting I would try first, and only after checking it on video
+  with real expression changes.
 
 ### Sanitizers
 

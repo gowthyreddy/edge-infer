@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "edge_infer/thread_pool.h"
+#include "edge_infer/tracker.h"
 
 namespace edge_infer {
 
@@ -28,15 +29,19 @@ double ms_between(Clock::time_point start, Clock::time_point end) {
     return std::chrono::duration<double, std::milli>(end - start).count();
 }
 
-// Classifies every face, sharing the work between the calling thread and up to
-// pool_threads pool workers. ONNX Runtime allows concurrent Run() calls on one session.
+// Classifies every face that has no emotion yet (emotion == -1), sharing the work between the
+// calling thread and up to pool_threads pool workers. ONNX Runtime allows concurrent Run() calls on
+// one session.
 void classify_faces(EmotionClassifier& classifier, const cv::Mat& image, std::vector<Face>& faces,
                     ThreadPool& pool, int pool_threads) {
     std::atomic<size_t> next{0};
+    size_t pending = 0;
+    for (const Face& f : faces) pending += f.emotion < 0;
     std::mutex error_mutex;
     std::exception_ptr error;
     auto work = [&] {
         for (size_t i; (i = next++) < faces.size();) {
+            if (faces[i].emotion >= 0) continue;  // already known (carried over by the tracker)
             try {
                 classifier.classify(image, faces[i]);
             } catch (...) {
@@ -47,7 +52,7 @@ void classify_faces(EmotionClassifier& classifier, const cv::Mat& image, std::ve
     };
     // no point waking a helper for a face that isn't there
     const auto helpers = static_cast<std::ptrdiff_t>(
-        std::min(static_cast<size_t>(pool_threads), faces.empty() ? 0 : faces.size() - 1));
+        std::min(static_cast<size_t>(pool_threads), pending == 0 ? 0 : pending - 1));
     std::latch done(helpers);
     for (std::ptrdiff_t h = 0; h < helpers; h++) {
         if (!pool.submit([&] {
@@ -97,6 +102,8 @@ PipelineStats Pipeline::run(const std::function<void(const FrameResult&)>& on_re
     const int emotion_helpers = std::max(config_.emotion_threads - 1, 0);
     ThreadPool emotion_pool(emotion_helpers, std::max(emotion_helpers, 1), OverflowPolicy::Block,
                             "emotion");
+    FaceTracker tracker(config_.detect_every, config_.classify_every);
+    const bool skipping = config_.detect_every > 1 || config_.classify_every > 1;
     int stale_skipped = 0;            // written only by the inference thread
     std::exception_ptr worker_error;  // written only by the inference thread
 
@@ -154,9 +161,21 @@ PipelineStats Pipeline::run(const std::function<void(const FrameResult&)>& on_re
                 r.captured = p->captured;
                 r.preprocess_ms = p->preprocess_ms;
                 Clock::time_point t0 = Clock::now();
-                r.faces = detector_.detect_preprocessed(p->tensor, p->image.cols, p->image.rows);
+                if (skipping) {
+                    std::vector<Face> detections;
+                    const bool detect = tracker.detect_this_frame();
+                    if (detect) {
+                        detections =
+                            detector_.detect_preprocessed(p->tensor, p->image.cols, p->image.rows);
+                    }
+                    r.faces = tracker.step(p->image, detect ? &detections : nullptr);
+                } else {
+                    r.faces =
+                        detector_.detect_preprocessed(p->tensor, p->image.cols, p->image.rows);
+                }
                 Clock::time_point t1 = Clock::now();
                 classify_faces(classifier_, p->image, r.faces, emotion_pool, emotion_helpers);
+                if (skipping) tracker.commit(r.faces);
                 r.detect_ms = ms_between(t0, t1);
                 r.emotion_ms = ms_between(t1, Clock::now());
                 results.push(std::move(r));
