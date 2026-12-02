@@ -1,0 +1,61 @@
+# aarch64, 2 cpus on host, capped at --cpus 2 --memory 2g
+
+## 30 fps drop-oldest, emotion-threads 1
+models: fp32, policy: drop-oldest, threads: preprocess 2, emotion 1, ORT intra-op 1, queue: 1, fps: 30.0
+frames read: 780, processed: 350, dropped: 430
+throughput: 13.5 processed frames/s over 26.00 s
+  latency      p50   80.18 ms   p99  443.85 ms
+  detect       p50   16.36 ms   p99   20.85 ms
+  emotion      p50   57.85 ms   p99  407.44 ms
+peak memory (max RSS): 175.8 MB
+CPU: 25.79 s user+sys = 0.99 cores busy on average
+
+## max speed --block, emotion-threads 1
+models: fp32, policy: block, threads: preprocess 2, emotion 1, ORT intra-op 1, queue: 1, fps: 0.0
+frames read: 780, processed: 780, dropped: 0
+throughput: 5.3 processed frames/s over 146.57 s
+  latency      p50  443.58 ms   p99 11108.07 ms
+  detect       p50   16.39 ms   p99   18.95 ms
+  emotion      p50   57.67 ms   p99 1893.35 ms
+peak memory (max RSS): 175.8 MB
+CPU: 148.56 s user+sys = 1.01 cores busy on average
+
+## 30 fps drop-oldest, emotion-threads 2
+models: fp32, policy: drop-oldest, threads: preprocess 2, emotion 2, ORT intra-op 1, queue: 1, fps: 30.0
+frames read: 780, processed: 358, dropped: 422
+throughput: 13.8 processed frames/s over 26.00 s
+  latency      p50   81.06 ms   p99  288.36 ms
+  detect       p50   16.37 ms   p99   22.17 ms
+  emotion      p50   57.83 ms   p99  248.97 ms
+peak memory (max RSS): 175.8 MB
+CPU: 31.60 s user+sys = 1.22 cores busy on average
+
+## max speed --block, emotion-threads 2
+models: fp32, policy: block, threads: preprocess 2, emotion 2, ORT intra-op 1, queue: 1, fps: 0.0
+frames read: 780, processed: 780, dropped: 0
+throughput: 8.1 processed frames/s over 96.69 s
+  latency      p50  444.09 ms   p99 5719.94 ms
+  detect       p50   16.05 ms   p99   22.20 ms
+  emotion      p50   58.12 ms   p99  988.60 ms
+peak memory (max RSS): 175.8 MB
+CPU: 150.35 s user+sys = 1.55 cores busy on average
+
+## 30 fps drop-oldest, emotion-threads 4
+models: fp32, policy: drop-oldest, threads: preprocess 2, emotion 4, ORT intra-op 1, queue: 1, fps: 30.0
+frames read: 780, processed: 362, dropped: 418
+throughput: 13.9 processed frames/s over 26.00 s
+  latency      p50   80.66 ms   p99  263.64 ms
+  detect       p50   15.91 ms   p99   20.91 ms
+  emotion      p50   57.59 ms   p99  240.71 ms
+peak memory (max RSS): 181.7 MB
+CPU: 31.73 s user+sys = 1.22 cores busy on average
+
+## max speed --block, emotion-threads 4
+models: fp32, policy: block, threads: preprocess 2, emotion 4, ORT intra-op 1, queue: 1, fps: 0.0
+frames read: 780, processed: 780, dropped: 0
+throughput: 8.3 processed frames/s over 94.48 s
+  latency      p50  444.99 ms   p99 5856.59 ms
+  detect       p50   16.16 ms   p99   19.42 ms
+  emotion      p50   58.08 ms   p99 1002.06 ms
+peak memory (max RSS): 176.7 MB
+CPU: 150.06 s user+sys = 1.59 cores busy on average

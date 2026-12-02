@@ -457,6 +457,46 @@ loop fell, the more system calls each pass cost. Sending a client's whole queue 
 `sendmsg` fixed it (27 ms p50). Full write-up:
 [docs/debugging-2000-clients.md](docs/debugging-2000-clients.md).
 
+## ARM64
+
+The same code builds natively on ARM64: CI runs the full test suite on `ubuntu-24.04-arm` as well as
+x86-64, the CMake file picks the arm64 ONNX Runtime library, and `cmake/aarch64-linux-gnu.cmake`
+is a cross-compile toolchain file (it needs an arm64 OpenCV). The `Dockerfile` builds a
+multi-arch image of the TCP server (`docker buildx build --platform linux/amd64,linux/arm64 .`);
+CI builds it on both architectures and checks that every shared library resolves.
+
+### Benchmarks: x86-64 vs ARM64
+
+FP32 models, the 780-frame robot-camera video, 1 ORT intra-op thread, `scripts/bench_*.sh`.
+Raw output: [docs/bench-x86.txt](docs/bench-x86.txt), `docs/bench-arm64*.txt` (4 sweeps).
+
+- **ARM64:** AWS Graviton `t4g.small`, 2 vCPU, 1.8 GiB RAM, in a container limited with
+  `--cpus 2 --memory 2g` (the host has only 1.8 GiB, so the memory limit never applied).
+- **x86-64:** the Ryzen 7 8840HS from the sections above, native under WSL2, pinned to two
+  different physical cores with `taskset`, no memory limit.
+- x86-64 is a single run; ARM64 is the mean (min-max) of 4 identical sweeps, which varied by under
+  0.5 frames/s and 25 ms p99. The two machines differ in CPU, OS and
+  container overhead, so this is not a controlled architecture comparison.
+
+| Emotion threads | x86-64, 30 fps: frames/s, p99 | ARM64, 30 fps: frames/s, p99 | x86-64, max speed: frames/s | ARM64, max speed: frames/s |
+|---|---|---|---|---|
+| 1 | 22.8, 209 ms | 13.2 (12.7-13.5), 446 (440-452) ms | 12.1 | 5.3 (5.3-5.4) |
+| 2 | 23.6, 145 ms | 13.9 (13.6-14.1), 279 (271-288) ms | 17.2 | 8.2 (8.1-8.3) |
+| 4 | 24.3, 148 ms | 13.9 (13.8-14.1), 277 (264-283) ms | 16.6 | 8.3 (8.3-8.3) |
+
+Peak memory is 176-195 MB on both. "Max speed" is `--fps 0 --block`: nothing is dropped, so its
+latency is just backlog (p99 2.7 s on x86-64, 5.7 s on ARM64 with 2 threads).
+
+- **ARM64 reaches about 14 frames/s against a 30 fps camera** and drops the rest by design; p50
+  latency is ~80 ms. The x86-64 run is ~1.7x faster at 30 fps (23.6 vs 13.9) and ~2.1x at max speed (17.2 vs 8.2).
+- **A second emotion thread helps, mostly in the tail; more than the 2 cores can use does
+  nothing.** The p50 emotion time (58 ms on ARM64) is the same for 1, 2 and 4 threads, because
+  most frames have few faces.
+- **The ceiling is serial work per frame.** Detect (16 ms) plus emotion (58 ms) is ~74 ms, i.e.
+  ~13.5 frames/s, which matches the measured rate. At 30 fps the process uses only 1.2 of 2 cores,
+  so overlapping detection of frame N+1 with emotion of frame N is the obvious next optimization.
+  Not done, and INT8 was not measured on ARM64.
+
 ## Models
 
 [UltraFace RFB-320](https://github.com/onnx/models/tree/main/validated/vision/body_analysis/ultraface)
