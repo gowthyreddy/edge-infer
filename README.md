@@ -1,6 +1,82 @@
 # edge-infer
 
-C++20 face + expression perception service for a low-cost classroom robot. Work in progress.
+C++20 face + expression perception service for a low-cost classroom robot. It reads camera frames,
+finds faces and classifies their expressions with ONNX Runtime, and streams results to any number of
+subscribers over TCP. Built to learn systems programming and to measure where C++ helps and where it
+doesn't.
+
+## Architecture
+
+```
+camera/video -> decode -> preprocess (thread pool) -> inference -> output -> TCP server -> clients
+                (1 thread)  N workers                 (1 thread +    (callback)  (1 epoll thread,
+                                                      face helpers)               per-client queues)
+        bounded queues between stages: block (backpressure) or drop-oldest (latest frame wins)
+```
+
+- Models: UltraFace RFB-320 (face detection) and FER+ (8 expressions), both from the ONNX Model Zoo,
+  with INT8 copies made by `reference/quantize.py`.
+- `BoundedQueue`, `ThreadPool` and the epoll server are written from scratch (no threading or
+  networking libraries); ONNX Runtime and OpenCV do the inference and image work.
+
+## Results at a glance
+
+Every number below is measured and explained in its section. Hardware: Ryzen 7 8840HS under WSL2
+(x86-64), and an AWS Graviton `t4g.small`, 2 vCPU (ARM64). The ARM64 machine is a cloud VM, not an
+edge device. Latency is capture to result unless stated.
+
+| Configuration | Throughput | p99 latency | Peak memory |
+|---|---|---|---|
+| Python baseline, FP32, 1 thread | 11.8 fps (max speed) | | 168 MB |
+| C++ single thread, FP32 | 12.0 fps (max speed) | | 181 MB |
+| C++ pipeline, FP32, 2 x 4 threads | 27.7 fps (max speed) | 100 ms at 30 fps | 187 MB |
+| C++ pipeline, INT8, 2 x 4 threads | 64.1 fps (max speed) | 83 ms at 30 fps | 130 MB |
+| C++ pipeline, FP32, ARM64 (2 vCPU) | 13.9 fps at 30 fps camera, 8.2 max | 279 ms at 30 fps | 176-188 MB |
+| TCP server, 1000 clients, INT8 | all clients got every result | 89 ms end to end | 132 MB |
+
+The first four rows were measured with ORT thread spinning on; turning it off (now the default)
+cost ~2 ms of latency for 40-55% less CPU, see [ORT thread spinning](#ort-thread-spinning-off).
+
+![Throughput and p99 latency against emotion threads, x86-64 and ARM64 on 2 cores](docs/thread-scaling.svg)
+
+Regenerate with `python reference/make_chart.py`.
+
+## Design decisions
+
+- **Drop stale frames, don't queue them.** A robot needs the latest frame, not a backlog. Dropping
+  in front of the slowest stage cut p99 latency from ~0.8 s to ~0.22 s.
+- **Backpressure is the other option** (`--block`), used for benchmarks so nothing is skipped.
+- **One shared ONNX Runtime session per model** (`Run` is thread-safe), with faces classified in
+  parallel by a few helper threads: FER+ has a fixed batch size of 1.
+- **Level-triggered epoll, one thread, bounded per-client queues:** simplest to get right;
+  a slow client loses its own oldest results and nobody else's latency.
+- **INT8 for the robot:** one INT8 thread beats four FP32 threads while using 0.6 cores.
+- **Correctness first:** outputs are checked against a Python reference (golden tests), and the
+  suite runs under ASan, UBSan and TSan in CI.
+
+## Where C++ or threading did not help
+
+- **C++ alone is only 2-10% faster than reasonable Python** (12.0 vs 11.8 fps): 91% of the time is
+  inside ONNX Runtime either way. The 2x comes from the pipeline design.
+- **A second preprocessing thread did nothing:** preprocessing takes ~0.5 ms.
+- **More emotion threads than cores did nothing** (4 threads on 2 cores, both machines).
+- **ORT intra-op threads burned cores spinning** until spinning was turned off.
+- **INT8 moved boxes** (mean IoU 0.82 with FP32) although labels did not change.
+
+## Limitations
+
+- **No ground-truth labels.** Accuracy means agreement with the FP32 Python reference, not
+  correctness against human annotation. The test images are public OpenCV images; the "robot
+  camera" copies are an approximation (brightness, noise, blur, JPEG), not real hardware.
+- **Mostly single runs** on the x86 machine, which also ran the load generator; ARM64 numbers are
+  the mean of 4 sweeps. INT8 and the Python baseline were not measured on ARM64.
+- **The pipeline does not keep up with a 30 fps camera on 2 ARM cores** (~14 fps; the rest are
+  dropped by design). Overlapping detection with emotion classification across frames is the
+  obvious next step, not done.
+- **Not done from the original plan:** skipping detection on some frames with a cheap tracker, the
+  XNNPACK execution provider comparison, and ONNX Runtime operator profiling (perf cannot look
+  inside the stripped library).
+- The server uses one epoll thread: at 3000+ clients latency grows with the client count.
 
 ## Setup (Ubuntu 24.04 / WSL)
 
